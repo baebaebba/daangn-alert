@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import traceback
 import requests
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
@@ -11,9 +12,9 @@ TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 # True로 바꾸면 '바로구매' 또는 '택배' 글자가 포함된 매물만 알림 발송
 ONLY_DIRECT_BUY = False
-# 최대 몇 페이지까지 자동으로 넘기며 확인할지 설정 (매물이 없으면 중간에 자동 종료)
+# 최대 몇 페이지까지 자동으로 넘기며 확인할지 설정
 MAX_PAGES = 5
-# 한 번 실행 시 최대 알림 발송 개수 (페이지 확장 직후 알림 폭탄 방지)
+# 한 번 실행 시 최대 알림 발송 개수
 MAX_ALERTS_PER_RUN = 5
 SEEN_FILE = "seen_ids.json"
 
@@ -26,7 +27,6 @@ def load_seen_ids():
 
 
 def save_seen_ids(ids):
-    # 매물이 늘어나도 중복 알림이 가지 않도록 최근 2,000개까지 기억
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(ids[-2000:], f, ensure_ascii=False, indent=2)
 
@@ -81,7 +81,6 @@ def parse_items_from_html(html, seen_in_page):
 
 
 def move_to_next_page(page, next_page_num):
-    # 1) 화면 하단의 페이지 번호 버튼(2, 3, 4...) 또는 '더보기' 클릭 시도
     candidates = page.locator("a, button").all()
     for el in reversed(candidates):
         try:
@@ -92,7 +91,6 @@ def move_to_next_page(page, next_page_num):
         except Exception:
             continue
 
-    # 2) 버튼이 없으면 URL에 page=N 파라미터를 붙여 직접 이동
     base_url = re.sub(r"([?&])page=\d+", "", TARGET_URL).rstrip("?&")
     sep = "&" if "?" in base_url else "?"
     page.goto(f"{base_url}{sep}page={next_page_num}", wait_until="domcontentloaded", timeout=30000)
@@ -128,7 +126,6 @@ def fetch_items():
             items.extend(new_found)
             print(f"{current_page}페이지 확인 완료 (새로 발견: {len(new_found)}건 / 누적: {len(items)}건)")
 
-            # 해당 페이지에서 새로 발견된 매물이 0건이면 마지막 페이지에 도달한 것이므로 중단
             if len(new_found) == 0:
                 break
 
@@ -137,13 +134,18 @@ def fetch_items():
     return items
 
 
-def main():
+def run_monitor():
     seen_ids = load_seen_ids()
     is_first_run = len(seen_ids) == 0
 
     items = fetch_items()
     print(f"최종 발견된 전체 매물 수: {len(items)}건")
+
     if not items:
+        send_telegram(
+            "⚠️ [당근 알림 점검 필요]\n\n"
+            "조회된 매물이 0건입니다. 당근 페이지 구조 변경이나 일시적 접속 차단일 수 있으니 GitHub Actions 로그를 확인해 주세요."
+        )
         return
 
     new_items = [item for item in items if item["id"] not in seen_ids]
@@ -163,6 +165,23 @@ def main():
 
     save_seen_ids(seen_ids)
     print("작업 완료.")
+
+
+def main():
+    try:
+        run_monitor()
+    except Exception as e:
+        error_summary = f"{type(e).__name__}: {str(e)}"
+        print("실행 중 오류 발생:\n", traceback.format_exc())
+        try:
+            send_telegram(
+                f"🚨 [당근 알리미 오류 발생]\n\n"
+                f"원인: {error_summary}\n\n"
+                f"일시적 네트워크 지연일 경우 다음 주기에 자동 복구됩니다."
+            )
+        except Exception as tg_err:
+            print(f"텔레그램 에러 알림 전송 실패: {tg_err}")
+        raise
 
 
 if __name__ == "__main__":
