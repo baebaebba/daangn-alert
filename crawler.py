@@ -9,6 +9,7 @@ TARGET_URL = os.environ["TARGET_URL"]
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
+# True로 설정하면 '바로구매' 또는 '택배'가 표시된 매물만 알림 발송
 ONLY_DIRECT_BUY = False
 SEEN_FILE = "seen_ids.json"
 
@@ -62,8 +63,8 @@ def fetch_items():
 
     for a_tag in soup.find_all("a", href=True):
         href = a_tag["href"].split("?")[0]
-        # /kr/buy-sell/제목-숫자ID 또는 /articles/숫자ID 패턴 모두 인식
-        match = re.search(r"(?:/kr/buy-sell/[^/]+-|/articles/)(\d+)/?$", href)
+        # 영문+숫자 혼합 ID(/kr/buy-sell/제목-abc123/ 또는 /articles/abc123) 인식
+        match = re.search(r"(?:/kr/buy-sell/[^/]+-|/articles/)([a-zA-Z0-9]+)/?$", href)
         if not match:
             continue
 
