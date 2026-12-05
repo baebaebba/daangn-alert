@@ -1,0 +1,40 @@
+name: Daangn Keyword Monitor
+
+on:
+  schedule:
+    # 5분마다 자동 실행 (10분마다 원하면 */10 * * * * 로 변경)
+    - cron: '*/5 * * * *'
+  workflow_dispatch: # 수동 테스트 버튼 활성화
+
+permissions:
+  contents: write # seen_ids.json 업데이트를 위한 권한
+
+jobs:
+  check-daangn:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests beautifulsoup4
+
+      - name: Run crawler
+        env:
+          TARGET_URL: ${{ secrets.TARGET_URL }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python crawler.py
+
+      - name: Commit updated seen_ids.json
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add seen_ids.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update seen_ids" && git push)
