@@ -9,7 +9,6 @@ TARGET_URL = os.environ["TARGET_URL"]
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
-# True로 설정하면 '바로구매' 또는 '택배' 글자가 포함된 매물만 알림 발송
 ONLY_DIRECT_BUY = False
 SEEN_FILE = "seen_ids.json"
 
@@ -47,20 +46,24 @@ def fetch_items():
                 "Chrome/131.0.0.0 Safari/537.36"
             ),
             locale="ko-KR",
+            timezone_id="Asia/Seoul",
         )
         page = context.new_page()
-        page.goto(TARGET_URL, wait_until="networkidle", timeout=30000)
-        page.wait_for_timeout(3000)  # 동적 매물 카드 로딩 대기
+        page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(4000)
+        title = page.title()
         html = page.content()
         browser.close()
 
+    print(f"접속된 페이지 제목: {title}")
     soup = BeautifulSoup(html, "html.parser")
     items = []
     seen_in_page = set()
 
-    for a_tag in soup.find_all("a", href=re.compile(r"/kr/buy-sell/[^/?#]+-\d+")):
-        href = a_tag.get("href", "").split("?")[0]
-        match = re.search(r"-(\d+)/?$", href)
+    for a_tag in soup.find_all("a", href=True):
+        href = a_tag["href"].split("?")[0]
+        # /kr/buy-sell/제목-숫자ID 또는 /articles/숫자ID 패턴 모두 인식
+        match = re.search(r"(?:/kr/buy-sell/[^/]+-|/articles/)(\d+)/?$", href)
         if not match:
             continue
 
@@ -96,9 +99,10 @@ def main():
         return
 
     new_items = [item for item in items if item["id"] not in seen_ids]
+    print(f"미확인 신규 매물 수: {len(new_items)}건")
 
     if is_first_run:
-        targets = new_items[:1]  # 첫 실행 시 확인용 1건만 발송
+        targets = new_items[:1]
     else:
         targets = reversed(new_items)
 
@@ -110,7 +114,7 @@ def main():
         seen_ids.append(item["id"])
 
     save_seen_ids(seen_ids)
-    print(f"신규 매물 {len(new_items)}건 처리 완료.")
+    print("작업 완료.")
 
 
 if __name__ == "__main__":
