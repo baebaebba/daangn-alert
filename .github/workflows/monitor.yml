@@ -2,12 +2,11 @@ name: Daangn Keyword Monitor
 
 on:
   schedule:
-    # 5분마다 자동 실행 (10분마다 원하면 */10 * * * * 로 변경)
     - cron: '*/5 * * * *'
-  workflow_dispatch: # 수동 테스트 버튼 활성화
+  workflow_dispatch:
 
 permissions:
-  contents: write # seen_ids.json 업데이트를 위한 권한
+  contents: write
 
 jobs:
   check-daangn:
@@ -23,7 +22,9 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install requests beautifulsoup4
+        run: |
+          pip install requests beautifulsoup4 playwright
+          playwright install --with-deps chromium
 
       - name: Run crawler
         env:
