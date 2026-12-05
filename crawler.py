@@ -9,8 +9,12 @@ TARGET_URL = os.environ["TARGET_URL"]
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
-# True로 설정하면 '바로구매' 또는 '택배'가 표시된 매물만 알림 발송
+# True로 바꾸면 '바로구매' 또는 '택배' 글자가 포함된 매물만 알림 발송
 ONLY_DIRECT_BUY = False
+# 최대 몇 페이지까지 자동으로 넘기며 확인할지 설정 (매물이 없으면 중간에 자동 종료)
+MAX_PAGES = 5
+# 한 번 실행 시 최대 알림 발송 개수 (페이지 확장 직후 알림 폭탄 방지)
+MAX_ALERTS_PER_RUN = 5
 SEEN_FILE = "seen_ids.json"
 
 
@@ -22,8 +26,9 @@ def load_seen_ids():
 
 
 def save_seen_ids(ids):
+    # 매물이 늘어나도 중복 알림이 가지 않도록 최근 2,000개까지 기억
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
-        json.dump(ids[-500:], f, ensure_ascii=False, indent=2)
+        json.dump(ids[-2000:], f, ensure_ascii=False, indent=2)
 
 
 def send_telegram(text):
@@ -37,33 +42,18 @@ def send_telegram(text):
     res.raise_for_status()
 
 
-def fetch_items():
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/131.0.0.0 Safari/537.36"
-            ),
-            locale="ko-KR",
-            timezone_id="Asia/Seoul",
-        )
-        page = context.new_page()
-        page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(4000)
-        title = page.title()
-        html = page.content()
-        browser.close()
+def scroll_to_bottom(page, times=3):
+    for _ in range(times):
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        page.wait_for_timeout(1200)
 
-    print(f"접속된 페이지 제목: {title}")
+
+def parse_items_from_html(html, seen_in_page):
     soup = BeautifulSoup(html, "html.parser")
-    items = []
-    seen_in_page = set()
+    extracted = []
 
     for a_tag in soup.find_all("a", href=True):
         href = a_tag["href"].split("?")[0]
-        # 영문+숫자 혼합 ID(/kr/buy-sell/제목-abc123/ 또는 /articles/abc123) 인식
         match = re.search(r"(?:/kr/buy-sell/[^/]+-|/articles/)([a-zA-Z0-9]+)/?$", href)
         if not match:
             continue
@@ -81,11 +71,68 @@ def fetch_items():
             continue
 
         full_url = href if href.startswith("http") else f"https://www.daangn.com{href}"
-        items.append({
+        extracted.append({
             "id": item_id,
             "summary": raw_text,
             "url": full_url,
         })
+
+    return extracted
+
+
+def move_to_next_page(page, next_page_num):
+    # 1) 화면 하단의 페이지 번호 버튼(2, 3, 4...) 또는 '더보기' 클릭 시도
+    candidates = page.locator("a, button").all()
+    for el in reversed(candidates):
+        try:
+            label = el.inner_text().strip()
+            if label in (str(next_page_num), "더보기") and el.is_visible():
+                el.click()
+                return True
+        except Exception:
+            continue
+
+    # 2) 버튼이 없으면 URL에 page=N 파라미터를 붙여 직접 이동
+    base_url = re.sub(r"([?&])page=\d+", "", TARGET_URL).rstrip("?&")
+    sep = "&" if "?" in base_url else "?"
+    page.goto(f"{base_url}{sep}page={next_page_num}", wait_until="domcontentloaded", timeout=30000)
+    return True
+
+
+def fetch_items():
+    items = []
+    seen_in_page = set()
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
+            locale="ko-KR",
+            timezone_id="Asia/Seoul",
+        )
+        page = context.new_page()
+        page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(2500)
+
+        for current_page in range(1, MAX_PAGES + 1):
+            if current_page > 1:
+                move_to_next_page(page, current_page)
+                page.wait_for_timeout(2000)
+
+            scroll_to_bottom(page, times=3)
+            new_found = parse_items_from_html(page.content(), seen_in_page)
+            items.extend(new_found)
+            print(f"{current_page}페이지 확인 완료 (새로 발견: {len(new_found)}건 / 누적: {len(items)}건)")
+
+            # 해당 페이지에서 새로 발견된 매물이 0건이면 마지막 페이지에 도달한 것이므로 중단
+            if len(new_found) == 0:
+                break
+
+        browser.close()
 
     return items
 
@@ -95,7 +142,7 @@ def main():
     is_first_run = len(seen_ids) == 0
 
     items = fetch_items()
-    print(f"페이지에서 발견된 전체 매물 수: {len(items)}건")
+    print(f"최종 발견된 전체 매물 수: {len(items)}건")
     if not items:
         return
 
@@ -105,7 +152,7 @@ def main():
     if is_first_run:
         targets = new_items[:1]
     else:
-        targets = reversed(new_items)
+        targets = list(reversed(new_items))[:MAX_ALERTS_PER_RUN]
 
     for item in targets:
         msg = f"🥕 [당근 새 매물 알림]\n\n{item['summary']}\n\n🔗 {item['url']}"
