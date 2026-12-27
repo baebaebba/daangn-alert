@@ -4,7 +4,7 @@ import json
 import traceback
 import requests
 from bs4 import BeautifulSoup
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, Error as PlaywrightError
 
 TARGET_URL = os.environ["TARGET_URL"]
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
@@ -42,9 +42,25 @@ def send_telegram(text):
     res.raise_for_status()
 
 
+def wait_page_settled(page, extra_ms=1500):
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=15000)
+    except PlaywrightError:
+        pass
+    page.wait_for_timeout(extra_ms)
+
+
 def scroll_to_bottom(page, times=3):
     for _ in range(times):
-        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        try:
+            wait_page_settled(page, extra_ms=300)
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        except PlaywrightError as e:
+            if "Execution context was destroyed" in str(e):
+                # 스크롤 중 페이지 이동이 발생하면 새 화면이 뜰 때까지 대기 후 계속 진행
+                wait_page_settled(page, extra_ms=2000)
+                continue
+            raise
         page.wait_for_timeout(1200)
 
 
@@ -87,6 +103,7 @@ def move_to_next_page(page, next_page_num):
             label = el.inner_text().strip()
             if label in (str(next_page_num), "더보기") and el.is_visible():
                 el.click()
+                wait_page_settled(page, extra_ms=2500)
                 return True
         except Exception:
             continue
@@ -94,6 +111,7 @@ def move_to_next_page(page, next_page_num):
     base_url = re.sub(r"([?&])page=\d+", "", TARGET_URL).rstrip("?&")
     sep = "&" if "?" in base_url else "?"
     page.goto(f"{base_url}{sep}page={next_page_num}", wait_until="domcontentloaded", timeout=30000)
+    wait_page_settled(page, extra_ms=2500)
     return True
 
 
@@ -114,14 +132,14 @@ def fetch_items():
         )
         page = context.new_page()
         page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(2500)
+        wait_page_settled(page, extra_ms=2500)
 
         for current_page in range(1, MAX_PAGES + 1):
             if current_page > 1:
                 move_to_next_page(page, current_page)
-                page.wait_for_timeout(2000)
 
             scroll_to_bottom(page, times=3)
+            wait_page_settled(page, extra_ms=500)
             new_found = parse_items_from_html(page.content(), seen_in_page)
             items.extend(new_found)
             print(f"{current_page}페이지 확인 완료 (새로 발견: {len(new_found)}건 / 누적: {len(items)}건)")
